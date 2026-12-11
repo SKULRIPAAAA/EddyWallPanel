@@ -23,33 +23,38 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            Color(red: 0.06, green: 0.03, blue: 0.09).ignoresSafeArea()
+            Color.white.ignoresSafeArea()
 
-            VStack(spacing: 16) {
+            VStack(spacing: 12) {
+                Spacer(minLength: 10)
+
+                // Larger, centered Eddy face
                 AsyncImage(url: URL(string: "\(haURL)/local/\(imageNameForTone(currentTone))")) { phase in
                     if let image = phase.image {
                         image
                             .resizable()
-                            .scaledToFit()
-                            .cornerRadius(20)
+                            .scaledToFill()
+                            .frame(width: UIScreen.main.bounds.width * 0.94, height: UIScreen.main.bounds.height * 0.56)
+                            .clipped()
+                            .cornerRadius(24)
                             .scaleEffect(isSpeaking ? 1.04 : 1.0)
                             .animation(.easeInOut(duration: 0.18).repeatForever(autoreverses: true), value: isSpeaking)
                     } else {
                         ProgressView().tint(.purple)
+                            .frame(width: UIScreen.main.bounds.width * 0.94, height: UIScreen.main.bounds.height * 0.56)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onTapGesture { toggleListening() }
 
                 ScrollView {
                     Text(statusText)
                         .font(.title3)
-                        .fontWeight(.medium)
-                        .foregroundColor(.white)
+                        .fontWeight(.semibold)
+                        .foregroundColor(Color(red: 0.15, green: 0.10, blue: 0.22))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 20)
                 }
-                .frame(maxHeight: 130)
+                .frame(maxHeight: 120)
 
                 Button(action: toggleListening) {
                     HStack {
@@ -59,14 +64,16 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding()
-                    .background(isListening ? Color.red : Color.purple)
+                    .background(isListening ? Color.red : Color(red: 0.48, green: 0.17, blue: 0.75))
                     .foregroundColor(.white)
                     .cornerRadius(16)
+                    .shadow(color: .black.opacity(0.15), radius: 6, y: 3)
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 20)
             }
         }
+        .preferredColorScheme(.light)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             requestPermissions()
@@ -247,17 +254,16 @@ struct ContentView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.35) {
                         isSpeaking = false
                         isProcessing = false
+                        if isListening { startListening(keepText: true) }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
                             if !isSpeaking {
                                 currentTone = "Idle"
                                 fetchEddyTone()
                             }
                         }
-                        if isListening { startListening(keepText: true) }
                     }
                 }
             }.resume()
         }.resume()
     }
 }
-
