@@ -40,11 +40,15 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .onTapGesture { toggleListening() }
 
-                Text(statusText)
-                    .font(.headline)
-                    .foregroundColor(.purple.opacity(0.9))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
+                ScrollView {
+                    Text(statusText)
+                        .font(.title3)
+                        .fontWeight(.medium)
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                }
+                .frame(maxHeight: 130)
 
                 Button(action: toggleListening) {
                     HStack {
@@ -95,13 +99,15 @@ struct ContentView: View {
             statusText = "Eddy Standby"
         } else {
             isListening = true
-            startListening()
+            startListening(keepText: false)
         }
     }
 
-    func startListening() {
+    func startListening(keepText: Bool) {
         stopListening()
-        statusText = "Listening..."
+        if !keepText {
+            statusText = "Listening..."
+        }
         lastTranscript = ""
 
         let audioSession = AVAudioSession.sharedInstance()
@@ -165,7 +171,7 @@ struct ContentView: View {
                   let speech = response["speech"] as? [String: Any],
                   let plain = speech["plain"] as? [String: Any],
                   let replyText = plain["speech"] as? String else {
-                DispatchQueue.main.async { if isListening { startListening() } }
+                DispatchQueue.main.async { if isListening { startListening(keepText: true) } }
                 return
             }
             DispatchQueue.main.async { statusText = replyText }
@@ -188,33 +194,45 @@ struct ContentView: View {
 
     func speakWithPiper(text: String) {
         guard let url = URL(string: "\(haURL)/api/tts_get_url") else { return }
-var req = URLRequest(url: url)
-req.httpMethod = "POST"
-req.setValue("Bearer (haToken)", forHTTPHeaderField: "Authorization")
-req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-let body: [String: Any] = ["platform": "tts.piper", "message": text, "options": ["voice": "en_US-ryan-high"]]
-req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-URLSession.shared.dataTask(with: req) { data, _, _ in
-guard let data = data,
-let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-let audioUrlStr = json["url"] as? String,
-let audioUrl = URL(string: audioUrlStr) else {
-DispatchQueue.main.async { if isListening { startListening() } }
-return
-}
-URLSession.shared.dataTask(with: audioUrl) { audioData, _, _ in
-guard let audioData = audioData else { return }
-DispatchQueue.main.async {
-isSpeaking = true
-audioPlayer = try? AVAudioPlayer(data: audioData)
-audioPlayer?.play()
-let duration = audioPlayer?.duration ?? 2.0
-DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.3) {
-isSpeaking = false
-if isListening { startListening() }
-}
-}
-}.resume()
-}.resume()
-}
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(haToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["platform": "tts.piper", "message": text, "options": ["voice": "en_US-ryan-high"]]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  var audioUrlStr = json["url"] as? String else {
+                DispatchQueue.main.async { if isListening { startListening(keepText: true) } }
+                return
+            }
+            if audioUrlStr.hasPrefix("/") {
+                audioUrlStr = "\(haURL)\(audioUrlStr)"
+            }
+            guard let audioUrl = URL(string: audioUrlStr) else {
+                DispatchQueue.main.async { if isListening { startListening(keepText: true) } }
+                return
+            }
+            URLSession.shared.dataTask(with: audioUrl) { audioData, _, _ in
+                guard let audioData = audioData else { return }
+                DispatchQueue.main.async {
+                    let session = AVAudioSession.sharedInstance()
+                    try? session.setCategory(.playback, mode: .default)
+                    try? session.setActive(true)
+
+                    isSpeaking = true
+                    audioPlayer = try? AVAudioPlayer(data: audioData)
+                    audioPlayer?.volume = 1.0
+                    audioPlayer?.play()
+                    let duration = audioPlayer?.duration ?? 2.5
+                    DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.4) {
+                        isSpeaking = false
+                        if isListening { startListening(keepText: true) }
+                    }
+                }
+            }.resume()
+        }.resume()
+    }
 }
