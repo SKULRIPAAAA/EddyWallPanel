@@ -1,0 +1,220 @@
+import SwiftUI
+import Speech
+import AVFoundation
+
+struct ContentView: View {
+    let haURL = "http://3.144.172.66:8123"
+    let haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiIzOTcwYmRkZjFkMDM0ZTBlOTdiZGQ1ZDMxMzA3YWRhMiIsImlhdCI6MTc5Njk4OTQzNiwiZXhwIjoyMTEyMzQ5NDM2fQ.pZmmSgDLwVLYfm5iU12dT75zAl2-w_AUl7tF5cu5b1g"
+    let eddyAgentId = "conversation.eddy"
+
+    @State private var isListening = false
+    @State private var currentTone = "Idle"
+    @State private var statusText = "Tap Eddy to activate voice"
+    @State private var isSpeaking = false
+    @State private var audioPlayer: AVAudioPlayer?
+
+    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    @State private var audioEngine = AVAudioEngine()
+    @State private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
+    @State private var recognitionTask: SFSpeechRecognitionTask?
+    @State private var silenceTimer: Timer?
+    @State private var lastTranscript = ""
+
+    var body: some View {
+        ZStack {
+            Color(red: 0.06, green: 0.03, blue: 0.09).ignoresSafeArea()
+
+            VStack(spacing: 16) {
+                AsyncImage(url: URL(string: "\(haURL)/local/\(imageNameForTone(currentTone))")) { phase in
+                    if let image = phase.image {
+                        image
+                            .resizable()
+                            .scaledToFit()
+                            .cornerRadius(20)
+                            .scaleEffect(isSpeaking ? 1.04 : 1.0)
+                            .animation(.easeInOut(duration: 0.18).repeatForever(autoreverses: true), value: isSpeaking)
+                    } else {
+                        ProgressView().tint(.purple)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onTapGesture { toggleListening() }
+
+                Text(statusText)
+                    .font(.headline)
+                    .foregroundColor(.purple.opacity(0.9))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+
+                Button(action: toggleListening) {
+                    HStack {
+                        Image(systemName: isListening ? "mic.fill" : "mic.slash.fill")
+                        Text(isListening ? "LISTENING (TAP TO STOP)" : "TALK TO EDDY")
+                            .fontWeight(.bold)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(isListening ? Color.red : Color.purple)
+                    .foregroundColor(.white)
+                    .cornerRadius(16)
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 20)
+            }
+        }
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
+            requestPermissions()
+        }
+    }
+
+    func imageNameForTone(_ tone: String) -> String {
+        switch tone {
+        case "normal": return "Ed-normal.jpeg"
+        case "frown": return "Ed-frown.jpeg"
+        case "sarcastic": return "eddy_sarcastic.png"
+        case "Panicked": return "Ed-panicked.jpeg"
+        case "frustrated": return "Ed-frustrated.jpeg"
+        case "sad": return "Ed-sad.jpeg"
+        case "laugh": return "Ed-laugh.jpeg"
+        case "goofy": return "Ed-goofy.jpeg"
+        case "surprised": return "Ed-surprised.jpeg"
+        default: return "Ed-idle.jpeg"
+        }
+    }
+
+    func requestPermissions() {
+        SFSpeechRecognizer.requestAuthorization { _ in }
+        AVAudioSession.sharedInstance().requestRecordPermission { _ in }
+    }
+
+    func toggleListening() {
+        if isListening {
+            stopListening()
+            isListening = false
+            statusText = "Eddy Standby"
+        } else {
+            isListening = true
+            startListening()
+        }
+    }
+
+    func startListening() {
+        stopListening()
+        statusText = "Listening..."
+        lastTranscript = ""
+
+        let audioSession = AVAudioSession.sharedInstance()
+        try? audioSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        try? audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+
+        recognitionRequest = SFSpeechAudioBufferRecognitionRequest()
+        guard let recognitionRequest = recognitionRequest else { return }
+        recognitionRequest.shouldReportPartialResults = true
+
+        let inputNode = audioEngine.inputNode
+        let format = inputNode.outputFormat(forBus: 0)
+        inputNode.removeTap(onBus: 0)
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            recognitionRequest.append(buffer)
+        }
+
+        audioEngine.prepare()
+        try? audioEngine.start()
+
+        recognitionTask = speechRecognizer?.recognitionTask(with: recognitionRequest) { result, error in
+            if let result = result {
+                lastTranscript = result.bestTranscription.formattedString
+                statusText = "\"\(lastTranscript)\""
+                silenceTimer?.invalidate()
+                silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.4, repeats: false) { _ in
+                    let spoken = lastTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !spoken.isEmpty {
+                        stopListening()
+                        sendToEddy(text: spoken)
+                    }
+                }
+            }
+            if error != nil { stopListening() }
+        }
+    }
+
+    func stopListening() {
+        silenceTimer?.invalidate()
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+        recognitionRequest?.endAudio()
+        recognitionTask?.cancel()
+    }
+
+    func sendToEddy(text: String) {
+        statusText = "Eddy is thinking..."
+        guard let url = URL(string: "\(haURL)/api/conversation/process") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(haToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = ["text": text, "agent_id": eddyAgentId]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            fetchEddyTone()
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let response = json["response"] as? [String: Any],
+                  let speech = response["speech"] as? [String: Any],
+                  let plain = speech["plain"] as? [String: Any],
+                  let replyText = plain["speech"] as? String else {
+                DispatchQueue.main.async { if isListening { startListening() } }
+                return
+            }
+            DispatchQueue.main.async { statusText = replyText }
+            speakWithPiper(text: replyText)
+        }.resume()
+    }
+
+    func fetchEddyTone() {
+        guard let url = URL(string: "\(haURL)/api/states/input_select.eddy_tone") else { return }
+        var req = URLRequest(url: url)
+        req.setValue("Bearer \(haToken)", forHTTPHeaderField: "Authorization")
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            if let data = data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let state = json["state"] as? String {
+                DispatchQueue.main.async { currentTone = state }
+            }
+        }.resume()
+    }
+
+    func speakWithPiper(text: String) {
+        guard let url = URL(string: "\(haURL)/api/tts_get_url") else { return }
+var req = URLRequest(url: url)
+req.httpMethod = "POST"
+req.setValue("Bearer (haToken)", forHTTPHeaderField: "Authorization")
+req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+let body: [String: Any] = ["platform": "tts.piper", "message": text, "options": ["voice": "en_US-ryan-high"]]
+req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+URLSession.shared.dataTask(with: req) { data, _, _ in
+guard let data = data,
+let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+let audioUrlStr = json["url"] as? String,
+let audioUrl = URL(string: audioUrlStr) else {
+DispatchQueue.main.async { if isListening { startListening() } }
+return
+}
+URLSession.shared.dataTask(with: audioUrl) { audioData, _, _ in
+guard let audioData = audioData else { return }
+DispatchQueue.main.async {
+isSpeaking = true
+audioPlayer = try? AVAudioPlayer(data: audioData)
+audioPlayer?.play()
+let duration = audioPlayer?.duration ?? 2.0
+DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.3) {
+isSpeaking = false
+if isListening { startListening() }
+}
+}
+}.resume()
+}.resume()
+}
+}
