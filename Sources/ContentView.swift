@@ -5,6 +5,7 @@ import AVFoundation
 struct ContentView: View {
     let haURL = "http://3.144.172.66:8123"
     let haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiIzOTcwYmRkZjFkMDM0ZTBlOTdiZGQ1ZDMxMzA3YWRhMiIsImlhdCI6MTc5Njk4OTQzNiwiZXhwIjoyMTEyMzQ5NDM2fQ.pZmmSgDLwVLYfm5iU12dT75zAl2-w_AUl7tF5cu5b1g"
+    let eddyAgentId = "conversation.eddy"
 
     @State private var isListening = false
     @State private var isProcessing = false
@@ -180,14 +181,12 @@ struct ContentView: View {
 
     func sendToEddy(text: String) {
         statusText = "Eddy is thinking..."
-        // Omit agent_id so Home Assistant runs built-in intents & Sentence Triggers first,
-        // then falls back to your Preferred Assistant (Eddy Cloud) for chat!
         guard let url = URL(string: "\(haURL)/api/conversation/process") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("Bearer \(haToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["text": text]
+        let body: [String: Any] = ["text": text, "agent_id": eddyAgentId]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         URLSession.shared.dataTask(with: req) { data, _, _ in
@@ -224,40 +223,51 @@ struct ContentView: View {
         req.httpMethod = "POST"
         req.setValue("Bearer \(haToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["platform": "tts.piper", "message": text]
+        let body: [String: Any] = ["platform": "tts.piper", "message": text, "options": ["voice": "en_US-ryan-high"]]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         URLSession.shared.dataTask(with: req) { data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let audioPath = json["url"] as? String,
-                  let audioURL = URL(string: audioPath.hasPrefix("http") ? audioPath : "\(haURL)\(audioPath)") else {
+                  var audioUrlStr = json["url"] as? String else {
                 DispatchQueue.main.async {
                     isProcessing = false
                     if isListening { startListening(keepText: true) }
                 }
                 return
             }
-            URLSession.shared.dataTask(with: audioURL) { audioData, _, _ in
+            if audioUrlStr.hasPrefix("/") {
+                audioUrlStr = "\(haURL)\(audioUrlStr)"
+            }
+            guard let audioUrl = URL(string: audioUrlStr) else {
+                DispatchQueue.main.async {
+                    isProcessing = false
+                    if isListening { startListening(keepText: true) }
+                }
+                return
+            }
+            URLSession.shared.dataTask(with: audioUrl) { audioData, _, _ in
                 guard let audioData = audioData else { return }
                 DispatchQueue.main.async {
-                    do {
-                        let session = AVAudioSession.sharedInstance()
-                        try session.setCategory(.playback, mode: .default)
-                        try session.setActive(true)
-                        audioPlayer = try AVAudioPlayer(data: audioData)
-                        audioPlayer?.play()
-                        isSpeaking = true
-                        let duration = audioPlayer?.duration ?? 1.5
-                        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.25) {
-                            isSpeaking = false
-                            isProcessing = false
-                            if isListening { startListening(keepText: true) }
-                        }
-                    } catch {
+                    let session = AVAudioSession.sharedInstance()
+                    try? session.setCategory(.playback, mode: .default)
+                    try? session.setActive(true)
+                    isSpeaking = true
+                    audioPlayer = try? AVAudioPlayer(data: audioData)
+                    audioPlayer?.enableRate = true
+                    audioPlayer?.rate = 1.12
+                    audioPlayer?.volume = 1.0
+                    audioPlayer?.play()
+                    let duration = (audioPlayer?.duration ?? 2.5) / 1.12
+                    DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.35) {
                         isSpeaking = false
                         isProcessing = false
                         if isListening { startListening(keepText: true) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                            if !isSpeaking {
+                                currentTone = "Idle"
+                            }
+                        }
                     }
                 }
             }.resume()
