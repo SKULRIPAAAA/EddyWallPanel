@@ -247,6 +247,12 @@ struct ContentView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.35) {
                         isSpeaking = false
                         isProcessing = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                            if !isSpeaking {
+                                currentTone = "Idle"
+                                fetchEddyTone()
+                            }
+                        }
                         if isListening { startListening(keepText: true) }
                     }
                 }
@@ -254,3 +260,4 @@ struct ContentView: View {
         }.resume()
     }
 }
+
