@@ -94,6 +94,33 @@ struct ContentView: View {
         }
     }
 
+    func inferToneFromText(_ text: String) -> String {
+        let lower = text.lowercased()
+        if lower.contains("what?!") || lower.contains("no way") || lower.contains("whoa") || lower.contains("seriously?!") || lower.contains("excuse me?!") {
+            return "surprised"
+        }
+        if lower.contains("meltdown") || lower.contains("panic") || lower.contains("unplug") || lower.contains("danger") || lower.contains("help") {
+            return "panicked"
+        }
+        if lower.contains("ugh") || lower.contains("annoying") || lower.contains("idiots") || lower.contains("exhausting") || lower.contains("ridiculous") {
+            return "frustrated"
+        }
+        if lower.contains("haha") || lower.contains("hilarious") || lower.contains("please") || lower.contains("gorgeous") || lower.contains("genius") {
+            return "laugh"
+        }
+        if lower.contains("weird") || lower.contains("goofy") || lower.contains("bizarre") || lower.contains("silly") || lower.contains("crazy") {
+            return "goofy"
+        }
+        if lower.contains("tragic") || lower.contains("heartbroken") || lower.contains("cry") || lower.contains("lonely") {
+            return "sad"
+        }
+        if lower.contains("disappointed") || lower.contains("boring") || lower.contains("pathetic") {
+            return "frown"
+        }
+        let variety = ["sarcastic", "laugh", "goofy", "surprised", "normal"]
+        return variety.randomElement() ?? "normal"
+    }
+
     func parseToneAndCleanText(_ raw: String) -> (tone: String, cleanText: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("["), let endIdx = trimmed.firstIndex(of: "]") {
@@ -101,9 +128,13 @@ struct ContentView: View {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let rest = String(trimmed[trimmed.index(after: endIdx)...])
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            return (tag.isEmpty ? "normal" : tag, rest.isEmpty ? trimmed : rest)
+            let clean = rest.isEmpty ? trimmed : rest
+            if tag.isEmpty || tag.lowercased() == "normal" || tag.lowercased() == "idle" {
+                return (inferToneFromText(clean), clean)
+            }
+            return (tag, clean)
         }
-        return ("normal", trimmed)
+        return (inferToneFromText(trimmed), trimmed)
     }
 
     func requestPermissions() {
@@ -194,83 +225,82 @@ struct ContentView: View {
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let response = json["response"] as? [String: Any],
                   let speech = response["speech"] as? [String: Any],
-                  let plain = speech["plain"] as? [String: Any],
-                  let rawReply = plain["speech"] as? String else {
-                DispatchQueue.main.async {
-                    isProcessing = false
-                    if isListening { startListening(keepText: true) }
-                }
-                return
-            }
-            let parsed = parseToneAndCleanText(rawReply)
-            DispatchQueue.main.async {
-                currentTone = parsed.tone
-                statusText = parsed.cleanText
-            }
-            speakWithPiper(text: parsed.cleanText)
-        }.resume()
-    }
-
-    func speakWithPiper(text: String) {
-        guard let url = URL(string: "\(haURL)/api/tts_get_url") else {
-            DispatchQueue.main.async {
-                isProcessing = false
-                if isListening { startListening(keepText: true) }
-            }
-            return
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("Bearer \(haToken)", forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["platform": "tts.piper", "message": text, "options": ["voice": "en_US-ryan-high"]]
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-
-        URLSession.shared.dataTask(with: req) { data, _, _ in
-            guard let data = data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  var audioUrlStr = json["url"] as? String else {
-                DispatchQueue.main.async {
-                    isProcessing = false
-                    if isListening { startListening(keepText: true) }
-                }
-                return
-            }
-            if audioUrlStr.hasPrefix("/") {
-                audioUrlStr = "\(haURL)\(audioUrlStr)"
-            }
-            guard let audioUrl = URL(string: audioUrlStr) else {
-                DispatchQueue.main.async {
-                    isProcessing = false
-                    if isListening { startListening(keepText: true) }
-                }
-                return
-            }
-            URLSession.shared.dataTask(with: audioUrl) { audioData, _, _ in
-                guard let audioData = audioData else { return }
-                DispatchQueue.main.async {
-                    let session = AVAudioSession.sharedInstance()
-                    try? session.setCategory(.playback, mode: .default)
-                    try? session.setActive(true)
-                    isSpeaking = true
-                    audioPlayer = try? AVAudioPlayer(data: audioData)
-                    audioPlayer?.enableRate = true
-                    audioPlayer?.rate = 1.12
-                    audioPlayer?.volume = 1.0
-                    audioPlayer?.play()
-                    let duration = (audioPlayer?.duration ?? 2.5) / 1.12
-                    DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.35) {
-                        isSpeaking = false
-                        isProcessing = false
-                        if isListening { startListening(keepText: true) }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                            if !isSpeaking {
-                                currentTone = "Idle"
-                            }
-                        }
-                    }
-                }
-            }.resume()
-        }.resume()
-    }
+Use code with caution.
+let plain = speech["plain"] as? [String: Any],
+let rawReply = plain["speech"] as? String else {
+DispatchQueue.main.async {
+isProcessing = false
+if isListening { startListening(keepText: true) }
+}
+return
+}
+let parsed = parseToneAndCleanText(rawReply)
+DispatchQueue.main.async {
+currentTone = parsed.tone
+statusText = parsed.cleanText
+}
+speakWithPiper(text: parsed.cleanText)
+}.resume()
+}
+func speakWithPiper(text: String) {
+guard let url = URL(string: "(haURL)/api/tts_get_url") else {
+DispatchQueue.main.async {
+isProcessing = false
+if isListening { startListening(keepText: true) }
+}
+return
+}
+var req = URLRequest(url: url)
+req.httpMethod = "POST"
+req.setValue("Bearer (haToken)", forHTTPHeaderField: "Authorization")
+req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+let body: [String: Any] = ["platform": "tts.piper", "message": text, "options": ["voice": "en_US-ryan-medium"]]
+req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+URLSession.shared.dataTask(with: req) { data, _, _ in
+guard let data = data,
+let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+var audioUrlStr = json["url"] as? String else {
+DispatchQueue.main.async {
+isProcessing = false
+if isListening { startListening(keepText: true) }
+}
+return
+}
+if audioUrlStr.hasPrefix("/") {
+audioUrlStr = "(haURL)(audioUrlStr)"
+}
+guard let audioUrl = URL(string: audioUrlStr) else {
+DispatchQueue.main.async {
+isProcessing = false
+if isListening { startListening(keepText: true) }
+}
+return
+}
+URLSession.shared.dataTask(with: audioUrl) { audioData, _, _ in
+guard let audioData = audioData else { return }
+DispatchQueue.main.async {
+let session = AVAudioSession.sharedInstance()
+try? session.setCategory(.playback, mode: .default)
+try? session.setActive(true)
+isSpeaking = true
+audioPlayer = try? AVAudioPlayer(data: audioData)
+audioPlayer?.enableRate = true
+audioPlayer?.rate = 1.12
+audioPlayer?.volume = 1.0
+audioPlayer?.play()
+let duration = (audioPlayer?.duration ?? 2.5) / 1.12
+DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.35) {
+isSpeaking = false
+isProcessing = false
+if isListening { startListening(keepText: true) }
+DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+if !isSpeaking {
+currentTone = "Idle"
+}
+}
+}
+}
+}.resume()
+}.resume()
+}
 }
