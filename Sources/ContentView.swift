@@ -8,6 +8,7 @@ struct ContentView: View {
     let eddyAgentId = "conversation.eddy"
 
     @State private var isListening = false
+    @State private var isProcessing = false
     @State private var currentTone = "Idle"
     @State private var statusText = "Tap Eddy to activate voice"
     @State private var isSpeaking = false
@@ -96,15 +97,18 @@ struct ContentView: View {
         if isListening {
             stopListening()
             isListening = false
+            isProcessing = false
             statusText = "Eddy Standby"
         } else {
             isListening = true
+            isProcessing = false
             startListening(keepText: false)
         }
     }
 
     func startListening(keepText: Bool) {
         stopListening()
+        isProcessing = false
         if !keepText {
             statusText = "Listening..."
         }
@@ -129,19 +133,21 @@ struct ContentView: View {
         try? audioEngine.start()
 
         recognitionTask = speechRecognizer?.recognitionTask(with: recognitionRequest) { result, error in
-            if let result = result {
+            if let result = result, !isProcessing {
                 lastTranscript = result.bestTranscription.formattedString
                 statusText = "\"\(lastTranscript)\""
                 silenceTimer?.invalidate()
                 silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.4, repeats: false) { _ in
+                    guard !isProcessing else { return }
                     let spoken = lastTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !spoken.isEmpty {
+                        isProcessing = true
                         stopListening()
                         sendToEddy(text: spoken)
                     }
                 }
             }
-            if error != nil { stopListening() }
+            if error != nil && !isProcessing { stopListening() }
         }
     }
 
@@ -151,6 +157,7 @@ struct ContentView: View {
         audioEngine.inputNode.removeTap(onBus: 0)
         recognitionRequest?.endAudio()
         recognitionTask?.cancel()
+        recognitionTask = nil
     }
 
     func sendToEddy(text: String) {
@@ -171,7 +178,10 @@ struct ContentView: View {
                   let speech = response["speech"] as? [String: Any],
                   let plain = speech["plain"] as? [String: Any],
                   let replyText = plain["speech"] as? String else {
-                DispatchQueue.main.async { if isListening { startListening(keepText: true) } }
+                DispatchQueue.main.async {
+                    isProcessing = false
+                    if isListening { startListening(keepText: true) }
+                }
                 return
             }
             DispatchQueue.main.async { statusText = replyText }
@@ -198,21 +208,27 @@ struct ContentView: View {
         req.httpMethod = "POST"
         req.setValue("Bearer \(haToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["platform": "tts.piper", "message": text, "options": ["voice": "en_US-ryan-high"]]
+        let body: [String: Any] = ["platform": "tts.piper", "message": text, "options": ["voice": "en_US-ryan-medium"]]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         URLSession.shared.dataTask(with: req) { data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   var audioUrlStr = json["url"] as? String else {
-                DispatchQueue.main.async { if isListening { startListening(keepText: true) } }
+                DispatchQueue.main.async {
+                    isProcessing = false
+                    if isListening { startListening(keepText: true) }
+                }
                 return
             }
             if audioUrlStr.hasPrefix("/") {
                 audioUrlStr = "\(haURL)\(audioUrlStr)"
             }
             guard let audioUrl = URL(string: audioUrlStr) else {
-                DispatchQueue.main.async { if isListening { startListening(keepText: true) } }
+                DispatchQueue.main.async {
+                    isProcessing = false
+                    if isListening { startListening(keepText: true) }
+                }
                 return
             }
             URLSession.shared.dataTask(with: audioUrl) { audioData, _, _ in
@@ -221,14 +237,16 @@ struct ContentView: View {
                     let session = AVAudioSession.sharedInstance()
                     try? session.setCategory(.playback, mode: .default)
                     try? session.setActive(true)
-
                     isSpeaking = true
                     audioPlayer = try? AVAudioPlayer(data: audioData)
+                    audioPlayer?.enableRate = true
+                    audioPlayer?.rate = 1.12
                     audioPlayer?.volume = 1.0
                     audioPlayer?.play()
-                    let duration = audioPlayer?.duration ?? 2.5
-                    DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.4) {
+                    let duration = (audioPlayer?.duration ?? 2.5) / 1.12
+                    DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.35) {
                         isSpeaking = false
+                        isProcessing = false
                         if isListening { startListening(keepText: true) }
                     }
                 }
