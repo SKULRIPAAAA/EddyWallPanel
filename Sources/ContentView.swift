@@ -1,11 +1,10 @@
-import SwiftUI
+﻿import SwiftUI
 import Speech
 import AVFoundation
 
 struct ContentView: View {
     let haURL = "http://3.144.172.66:8123"
     let haToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiIzOTcwYmRkZjFkMDM0ZTBlOTdiZGQ1ZDMxMzA3YWRhMiIsImlhdCI6MTc5Njk4OTQzNiwiZXhwIjoyMTEyMzQ5NDM2fQ.pZmmSgDLwVLYfm5iU12dT75zAl2-w_AUl7tF5cu5b1g"
-    let eddyAgentId = "conversation.eddy"
 
     @State private var isListening = false
     @State private var isProcessing = false
@@ -28,7 +27,6 @@ struct ContentView: View {
             VStack(spacing: 12) {
                 Spacer(minLength: 10)
 
-                // Larger, centered Eddy face
                 AsyncImage(url: URL(string: "\(haURL)/local/\(imageNameForTone(currentTone))")) { phase in
                     if let image = phase.image {
                         image
@@ -81,11 +79,11 @@ struct ContentView: View {
     }
 
     func imageNameForTone(_ tone: String) -> String {
-        switch tone {
+        switch tone.lowercased() {
         case "normal": return "Ed-normal.jpeg"
         case "frown": return "Ed-frown.jpeg"
         case "sarcastic": return "eddy_sarcastic.png"
-        case "Panicked": return "Ed-panicked.jpeg"
+        case "panicked": return "Ed-panicked.jpeg"
         case "frustrated": return "Ed-frustrated.jpeg"
         case "sad": return "Ed-sad.jpeg"
         case "laugh": return "Ed-laugh.jpeg"
@@ -93,6 +91,18 @@ struct ContentView: View {
         case "surprised": return "Ed-surprised.jpeg"
         default: return "Ed-idle.jpeg"
         }
+    }
+
+    func parseToneAndCleanText(_ raw: String) -> (tone: String, cleanText: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["), let endIdx = trimmed.firstIndex(of: "]") {
+            let tag = String(trimmed[trimmed.index(after: trimmed.startIndex)..<endIdx])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let rest = String(trimmed[trimmed.index(after: endIdx)...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return (tag.isEmpty ? "normal" : tag, rest.isEmpty ? trimmed : rest)
+        }
+        return ("normal", trimmed)
     }
 
     func requestPermissions() {
@@ -105,6 +115,7 @@ struct ContentView: View {
             stopListening()
             isListening = false
             isProcessing = false
+            currentTone = "Idle"
             statusText = "Eddy Standby"
         } else {
             isListening = true
@@ -169,98 +180,84 @@ struct ContentView: View {
 
     func sendToEddy(text: String) {
         statusText = "Eddy is thinking..."
+        // Omit agent_id so Home Assistant runs built-in intents & Sentence Triggers first,
+        // then falls back to your Preferred Assistant (Eddy Cloud) for chat!
         guard let url = URL(string: "\(haURL)/api/conversation/process") else { return }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("Bearer \(haToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["text": text, "agent_id": eddyAgentId]
+        let body: [String: Any] = ["text": text]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         URLSession.shared.dataTask(with: req) { data, _, _ in
-            fetchEddyTone()
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let response = json["response"] as? [String: Any],
                   let speech = response["speech"] as? [String: Any],
                   let plain = speech["plain"] as? [String: Any],
-                  let replyText = plain["speech"] as? String else {
+                  let rawReply = plain["speech"] as? String else {
                 DispatchQueue.main.async {
                     isProcessing = false
                     if isListening { startListening(keepText: true) }
                 }
                 return
             }
-            DispatchQueue.main.async { statusText = replyText }
-            speakWithPiper(text: replyText)
-        }.resume()
-    }
-
-    func fetchEddyTone() {
-        guard let url = URL(string: "\(haURL)/api/states/input_select.eddy_tone") else { return }
-        var req = URLRequest(url: url)
-        req.setValue("Bearer \(haToken)", forHTTPHeaderField: "Authorization")
-        URLSession.shared.dataTask(with: req) { data, _, _ in
-            if let data = data,
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let state = json["state"] as? String {
-                DispatchQueue.main.async { currentTone = state }
+            let parsed = parseToneAndCleanText(rawReply)
+            DispatchQueue.main.async {
+                currentTone = parsed.tone
+                statusText = parsed.cleanText
             }
+            speakWithPiper(text: parsed.cleanText)
         }.resume()
     }
 
     func speakWithPiper(text: String) {
-        guard let url = URL(string: "\(haURL)/api/tts_get_url") else { return }
+        guard let url = URL(string: "\(haURL)/api/tts_get_url") else {
+            DispatchQueue.main.async {
+                isProcessing = false
+                if isListening { startListening(keepText: true) }
+            }
+            return
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("Bearer \(haToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: Any] = ["platform": "tts.piper", "message": text, "options": ["voice": "en_US-ryan-medium"]]
+        let body: [String: Any] = ["platform": "tts.piper", "message": text]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         URLSession.shared.dataTask(with: req) { data, _, _ in
             guard let data = data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  var audioUrlStr = json["url"] as? String else {
+                  let audioPath = json["url"] as? String,
+                  let audioURL = URL(string: audioPath.hasPrefix("http") ? audioPath : "\(haURL)\(audioPath)") else {
                 DispatchQueue.main.async {
                     isProcessing = false
                     if isListening { startListening(keepText: true) }
                 }
                 return
             }
-            if audioUrlStr.hasPrefix("/") {
-                audioUrlStr = "\(haURL)\(audioUrlStr)"
-            }
-            guard let audioUrl = URL(string: audioUrlStr) else {
-                DispatchQueue.main.async {
-                    isProcessing = false
-                    if isListening { startListening(keepText: true) }
-                }
-                return
-            }
-            URLSession.shared.dataTask(with: audioUrl) { audioData, _, _ in
+            URLSession.shared.dataTask(with: audioURL) { audioData, _, _ in
                 guard let audioData = audioData else { return }
                 DispatchQueue.main.async {
-                    let session = AVAudioSession.sharedInstance()
-                    try? session.setCategory(.playback, mode: .default)
-                    try? session.setActive(true)
-                    isSpeaking = true
-                    audioPlayer = try? AVAudioPlayer(data: audioData)
-                    audioPlayer?.enableRate = true
-                    audioPlayer?.rate = 1.12
-                    audioPlayer?.volume = 1.0
-                    audioPlayer?.play()
-                    let duration = (audioPlayer?.duration ?? 2.5) / 1.12
-                    DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.35) {
+                    do {
+                        let session = AVAudioSession.sharedInstance()
+                        try session.setCategory(.playback, mode: .default)
+                        try session.setActive(true)
+                        audioPlayer = try AVAudioPlayer(data: audioData)
+                        audioPlayer?.play()
+                        isSpeaking = true
+                        let duration = audioPlayer?.duration ?? 1.5
+                        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.25) {
+                            isSpeaking = false
+                            isProcessing = false
+                            if isListening { startListening(keepText: true) }
+                        }
+                    } catch {
                         isSpeaking = false
                         isProcessing = false
                         if isListening { startListening(keepText: true) }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                            if !isSpeaking {
-                                currentTone = "Idle"
-                                fetchEddyTone()
-                            }
-                        }
                     }
                 }
             }.resume()
